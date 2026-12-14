@@ -10,31 +10,42 @@ import groovyx.net.http.HTTPBuilder
 import static groovyx.net.http.Method.*
 
 group 'com.thingworx.things'
-version '6.0-SNAPSHOT'
+
+def metadataVersion = new XmlSlurper().parse(file('configfiles/metadata.xml'))
+        .ExtensionPackages.ExtensionPackage.@packageVersion.text()
+def bumpPackageVersion = project.findProperty('incrementVersionNumber')?.toString()?.toBoolean() ?: false
+if (bumpPackageVersion) {
+    def components = metadataVersion.tokenize('.')
+    components[-1] = (components[-1].toInteger() + 1).toString()
+    metadataVersion = components.join('.')
+}
+version = metadataVersion
 apply plugin: 'idea'
 apply plugin: 'eclipse'
 apply plugin: 'java'
 apply plugin: 'wrapper'
-defaultTasks 'clean', 'build-extension'
+defaultTasks 'clean', 'packageExtension'
 
 buildscript {
     repositories {
-        jcenter()
         mavenCentral()
     }
     dependencies {
         classpath 'org.apache.httpcomponents:httpmime:4.5.2'
         classpath 'org.codehaus.groovy.modules.http-builder:http-builder:0.7.1'
-        classpath 'com.github.jengelman.gradle.plugins:shadow:4.0.3'
     }
 }
 
 project.sourceCompatibility = 1.8
 project.targetCompatibility = 1.8
 
+tasks.withType(JavaCompile) {
+    options.encoding = 'UTF-8'
+}
+
 // set the properties accordingly
 project.ext {
-    incrementVersionNumber = true
+    incrementVersionNumber = bumpPackageVersion
     extensionJar = "Solr_Extensions.jar"
     baseDir = projectDir
     common = 'common'
@@ -54,7 +65,6 @@ project.ext {
 
 repositories {
     mavenCentral()
-    jcenter()
 
     flatDir {
         dirs project.ext.thingworxSdkDir
@@ -100,8 +110,6 @@ dependencies {
     packageDependencies group: 'org.apache.lucene', name: 'lucene-analyzers-common', version: '7.5.0'
     // https://mvnrepository.com/artifact/org.apache.lucene/lucene-queryparser
     packageDependencies group: 'org.apache.lucene', name: 'lucene-queryparser', version: '7.5.0'
-    // https://mvnrepository.com/artifact/org.apache.lucene/lucene-analyzers-common
-    packageDependencies group: 'org.apache.lucene', name: 'lucene-analyzers-common', version: '7.5.0'
     
 }
 
@@ -167,15 +175,17 @@ def addDependenciesInMetadata() {
                 [type: "JAR", file: f.getName()]
         )
     }
-    PrintWriter pw = new PrintWriter(new File(file))
+    PrintWriter pw = new PrintWriter(new File(file), 'UTF-8')
     pw.write(XmlUtil.serialize(xml))
     pw.close()
 }
 
 task prepPackage(dependsOn: jar) {
-    if (project.ext.incrementVersionNumber)
-        increaseVersionNumber()
     doLast {
+        if (project.ext.incrementVersionNumber) {
+            increaseVersionNumber()
+        }
+
         delete project.ext.zipDir
         delete "${buildDir}/zip/"
 
@@ -215,21 +225,10 @@ def increaseVersionNumber() {
     def parser = new XmlParser(false, true)
     def xml = parser.parse(file)
 
-    def currentVersion = xml.ExtensionPackages.ExtensionPackage.@packageVersion[0]
+    xml.ExtensionPackages.ExtensionPackage.@packageVersion = project.version.toString()
+    println 'Updated to version ' + project.version
 
-    def versionComponents = currentVersion.split('\\.')
-
-    def minorVersion = ++Integer.parseInt(versionComponents[versionComponents.length - 1])
-
-    versionComponents[versionComponents.length - 1] = String.valueOf(minorVersion)
-
-    xml.ExtensionPackages.ExtensionPackage.@packageVersion = String.join('.', versionComponents)
-    //  xml.ExtensionPackages.ExtensionPackage.get(0).attributes().put('packageVersion', String.join(',', versionComponents));
-
-    println 'Updated to version ' + String.join('.', versionComponents)
-    println xml.ExtensionPackages.ExtensionPackage.@packageVersion[0]
-
-    PrintWriter pw = new PrintWriter(new File(file))
+    PrintWriter pw = new PrintWriter(new File(file), 'UTF-8')
     pw.write(XmlUtil.serialize(xml))
     pw.close()
 }

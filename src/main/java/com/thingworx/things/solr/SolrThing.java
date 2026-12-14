@@ -33,8 +33,6 @@ import org.apache.solr.client.solrj.SolrClient;
 import org.apache.solr.client.solrj.SolrQuery;
 import org.apache.solr.client.solrj.SolrQuery.ORDER;
 import org.apache.solr.client.solrj.impl.HttpSolrClient;
-import org.apache.solr.client.solrj.response.FacetField;
-import org.apache.solr.client.solrj.response.FacetField.Count;
 import org.apache.solr.client.solrj.response.QueryResponse;
 import org.apache.solr.common.SolrDocument;
 import org.apache.solr.common.SolrDocumentList;
@@ -46,7 +44,6 @@ import org.json.JSONObject;
 
 import java.net.URLEncoder;
 import java.util.*;
-import java.util.Map.Entry;
 
 import static org.apache.lucene.analysis.en.EnglishAnalyzer.ENGLISH_STOP_WORDS_SET;
 
@@ -118,66 +115,8 @@ public class SolrThing extends Thing {
     public static void print(QueryResponse response) {
         SolrDocumentList docs = response.getResults();
         if (docs != null) {
-            _logger.info(docs.getNumFound() + " documents found, " + docs.size() + " returned : ");
-
-            for (int i = 0; i < docs.size(); ++i) {
-                SolrDocument doc = docs.get(i);
-                _logger.info(doc.toString());
-            }
+            _logger.info("{} documents found, {} returned", docs.getNumFound(), docs.size());
         }
-
-        List<FacetField> fieldFacets = response.getFacetFields();
-        Iterator wordsIterator;
-        if (fieldFacets != null && !fieldFacets.isEmpty()) {
-            System.out.println("\nField Facets : ");
-
-            for (Iterator facetFieldIterator = fieldFacets.iterator(); facetFieldIterator.hasNext(); System.out.println("\u0099")) {
-                FacetField fieldFacet = (FacetField) facetFieldIterator.next();
-                System.out.print("\t" + fieldFacet.getName() + " :\t");
-                if (fieldFacet.getValueCount() > 0) {
-                    wordsIterator = fieldFacet.getValues().iterator();
-
-                    while (wordsIterator.hasNext()) {
-                        Count count = (Count) wordsIterator.next();
-                        System.out.print(count.getName() + "[" + count.getCount() + "]\t");
-                    }
-                }
-            }
-        }
-
-        Map<String, Integer> queryFacets = response.getFacetQuery();
-        if (queryFacets != null && !queryFacets.isEmpty()) {
-            System.out.println("\u0099\nQuery facets : ");
-            Iterator stringIterator = queryFacets.keySet().iterator();
-
-            while (stringIterator.hasNext()) {
-                String queryFacet = (String) stringIterator.next();
-                System.out.println("\t" + queryFacet + "\t[" + queryFacets.get(queryFacet) + "]");
-            }
-
-            System.out.println("\u0099");
-        }
-
-        NamedList<NamedList<Object>> spellCheckResponse = (NamedList) response.getResponse().get("spellcheck");
-        if (spellCheckResponse != null) {
-            for (wordsIterator = spellCheckResponse.iterator(); wordsIterator.hasNext(); System.out.println("\u0099")) {
-                Entry<String, NamedList<Object>> entry = (Entry) wordsIterator.next();
-                String word = entry.getKey();
-                NamedList<Object> spellCheckWordResponse = entry.getValue();
-                boolean correct = spellCheckWordResponse.get("frequency").equals(1);
-                System.out.println("Word: " + word + ",\tCorrect?: " + correct);
-                NamedList<Integer> suggestions = (NamedList) spellCheckWordResponse.get("suggestions");
-                if (suggestions != null && suggestions.size() > 0) {
-                    System.out.println("Suggestions : ");
-                    Iterator suggestionsIterator = suggestions.iterator();
-
-                    while (suggestionsIterator.hasNext()) {
-                        System.out.println("\t" + ((Entry) suggestionsIterator.next()).getKey());
-                    }
-                }
-            }
-        }
-
     }
 
     protected void initializeThing() {
@@ -205,74 +144,37 @@ public class SolrThing extends Thing {
                                      @ThingworxServiceParameter(name = "dataShape", description = "Data shape", baseType = "DATASHAPENAME") String dataShape)
             throws Exception {
 
-        int maxItems = 0;
+        SolrQuery solrQuery = new SolrQuery(query);
+        solrQuery.setStart(0);
+        solrQuery.setRows(0);
+        if (filterQuery != null) {
+            solrQuery.addFilterQuery(filterQuery);
+        }
 
-        DataShape ds = (DataShape) EntityUtilities.findEntity(dataShape, ThingworxRelationshipTypes.DataShape);
-        if (ds == null) {
-            throw new Exception("Could not execute query because the Datashape does not exist, or a Datashape was not specified [" + dataShape + "]");
-        } else {
-            InfoTable it = InfoTableInstanceFactory.createInfoTableFromDataShape(ds.getDataShape());
-            double timeout = 60000.0D;
-            if (this._timeout > 0) {
-                timeout = (double) this._timeout;
+        if (sortExpression != null) {
+            Query sortQuery = new Query(sortExpression);
+            SortCollection sorters = (SortCollection) sortQuery.getSorters();
+            Iterator sortIterator = sorters.getSorters().iterator();
+            while (sortIterator.hasNext()) {
+                ISort sorter = (ISort) sortIterator.next();
+                ORDER order = sorter.isAscending() ? ORDER.asc : ORDER.desc;
+                solrQuery.addSort(SolrQuery.SortClause.create(sorter.getFieldName(), order));
             }
-            boolean ignoreSSLErrors = false;
-            boolean useNTLM = false;
-            boolean useProxy = false;
-            CloseableHttpClient client = HttpUtilities.createHttpClient(this._username, this._password, ignoreSSLErrors, timeout, useNTLM, "", "", useProxy, "", -1, "");
-            SolrClient server = new HttpSolrClient.Builder(this.buildBaseURL(coreName).toString()).withHttpClient(client).build();
-            SolrQuery solrQuery = new SolrQuery();
-            solrQuery.setQuery(query);
-            solrQuery.setStart(0);
-            solrQuery.setRows(maxItems);
+        }
 
-            if (filterQuery != null) {
-                solrQuery.addFilterQuery(String.valueOf(filterQuery));
+        double timeout = this._timeout > 0 ? this._timeout : 60000.0D;
+        long timeStart = System.currentTimeMillis();
+        try (CloseableHttpClient client = HttpUtilities.createHttpClient(
+                this._username, this._password, false, timeout, false, "", "", false, "", -1, "");
+             SolrClient server = new HttpSolrClient.Builder(this.buildBaseURL(coreName).toString())
+                     .withHttpClient(client).build()) {
+            SolrDocumentList results = server.query(solrQuery).getResults();
+            if (results == null) {
+                throw new IllegalStateException("Solr did not return a result count");
             }
-
-            if (sortExpression != null) {
-                Query sortQuery = new Query(sortExpression);
-                SortCollection sorters = (SortCollection) sortQuery.getSorters();
-                Iterator sortIterator = sorters.getSorters().iterator();
-
-                while (sortIterator.hasNext()) {
-                    ISort sorter = (ISort) sortIterator.next();
-                    if (sorter.isAscending()) {
-                        solrQuery.addSort(SolrQuery.SortClause.create(sorter.getFieldName(), ORDER.asc));
-                    } else {
-                        solrQuery.addSort(SolrQuery.SortClause.create(sorter.getFieldName(), ORDER.desc));
-                    }
-                }
-            }
-            long timeStart = System.currentTimeMillis();
-
-            QueryResponse qr = null;
-
-            try {
-                qr = server.query(solrQuery);
-                if (_logger.isInfoEnabled()) {
-                    print(qr);
-                }
-
-                SolrDocumentList docs = qr.getResults();
-                if (docs != null) {
-                    long numFound1 = qr.getResults().getNumFound();
-                    int numFound = (int) numFound1;
-
-                    ValueCollection values = new ValueCollection();
-                    Iterator iteratorNum = it.getDataShape().getFields().values().iterator();
-
-                    FieldDefinition fieldDefinition = (FieldDefinition) iteratorNum.next();
-                    values.put(fieldDefinition.getName(), BaseTypes.ConvertToPrimitive(numFound, fieldDefinition.getBaseType()));
-
-                    it.addRow(values);
-                }
-            } catch (Exception exceptionError) {
-                _logger.error("Error Executing Query: " + exceptionError.getMessage());
-            }
-
-            _logger.info("query took " + (System.currentTimeMillis() - timeStart) + " ms");
-            return new Double(qr.getResults().getNumFound());
+            return (double) results.getNumFound();
+        } finally {
+            _logger.info("query took {} ms", System.currentTimeMillis() - timeStart);
         }
     }
 
